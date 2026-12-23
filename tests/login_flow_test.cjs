@@ -56,7 +56,8 @@ assert.equal(run('getRoundValue()'), 'ครั้งที่ 2 (กันย�
 // The address sheet starts at row 3, not the Tadika sheet's row 6.
 const backend = fs.readFileSync(path.join(__dirname, '../apps-script/รหัส.js'), 'utf8');
 const rows = [['A','ตัวอย่าง ก'],['B','ตัวอย่าง ข']];
-const backendCtx = vm.createContext({SpreadsheetApp:{openById:()=>({getSheetByName:()=>({getLastRow:()=>4, getRange:(start,col,count)=>{
+const backendCtx = vm.createContext({SpreadsheetApp:{openById:()=>({getSheetByName:()=>({getLastRow:()=>4, getLastColumn:()=>10, getRange:(start,col,count)=>{
+  if (start===2) return {getValues:()=>[['รหัส','ชื่อปอเนาะ','ที่อยู่','อำเภอ','ตำบล','โทรศัพท์','จำนวนบุคลากร','จำนวนผู้เรียน','จำนวนผู้เรียนต่างชาติ','พิกัด']]};
   assert.equal(start,3); assert.equal(col,1); assert.equal(count,2); return {getValues:()=>rows};
 }})})}});
 vm.runInContext(backend, backendCtx);

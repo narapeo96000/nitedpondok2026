@@ -7,16 +7,24 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $API = 'https://script.google.com/macros/s/AKfycbzon0T2E0dxsoZH4NoiKFAFr-jiNgV9e_zpynCm5k0gDErNQSUgIJY2tI5pyp4g0S41/exec'
-$ADMIN_USER = 'admin'
-$ADMIN_PASS = 'admin123'   # รหัส seed เริ่มต้นของระบบ (แก้ถ้าผู้ดูแลเปลี่ยนแล้ว)
+# ตั้งรหัสผ่านก่อนรัน: $env:NITED_ADMIN_PASS = '...'  (ห้ามเขียนรหัสผ่านลงไฟล์นี้ เพราะ repo เป็นสาธารณะ)
+$ADMIN_USER = if ($env:NITED_ADMIN_USER) { $env:NITED_ADMIN_USER } else { 'admin' }
+$ADMIN_PASS = $env:NITED_ADMIN_PASS
+if (-not $ADMIN_PASS) { throw 'กรุณาตั้งค่า $env:NITED_ADMIN_PASS ก่อนรัน' }
+$script:TOKEN = ''
 
 function Post($o) {
+  if ($script:TOKEN -and -not $o.ContainsKey('token')) { $o.token = $script:TOKEN }
   $json = $o | ConvertTo-Json -Depth 8
   Invoke-RestMethod -Uri $API -Method Post `
     -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) `
     -ContentType 'text/plain;charset=utf-8' -TimeoutSec 120
 }
 function Log($m) { Write-Host ("  " + $m) }
+
+$lg = Post @{ action = 'login'; payload = @{ username = $ADMIN_USER; password = $ADMIN_PASS } }
+if (-not $lg.success) { throw "login ไม่สำเร็จ: $($lg.message)" }
+$script:TOKEN = $lg.userData.sessionToken
 
 Write-Host "=== [0] BASELINE ===" -ForegroundColor Cyan
 $stats = Post @{ action = 'getStatsPondok' }
@@ -37,22 +45,6 @@ $pond = @{
   row      = [int]$t.row; type = 'ปอเนาะ'; id = [string]$t.id; name = [string]$t.name
   address  = [string]$t.address; dist = [string]$t.dist; subdist = [string]$t.subdist
   phone    = [string]$t.phone; staff = $t.staff; students = $t.students; foreign = $t.foreign
-}
-
-# เคลียร์ขยะจากรอบทดสอบก่อนหน้า (ถ้ามี)
-Write-Host "=== [2] CLEANUP stray rows (จากรอบก่อน) ===" -ForegroundColor Cyan
-$h0 = Post @{ action = 'getEvaluations'; payload = [string]$c.id }
-$stray = @($h0.data | Where-Object { $_.type -eq 'ปอเนาะ' })
-if ($stray.Count -gt 0) {
-  $lg = Post @{ action = 'login'; payload = @{ username = $ADMIN_USER; password = $ADMIN_PASS } }
-  if ($lg.success -and $lg.userData.role -eq 'ผู้ดูแลระบบ') {
-    foreach ($r in ($stray | Sort-Object { [int]$_.row } -Descending)) {
-      $del = Post @{ action = 'deletePondokEvaluation'; payload = @{ username = $ADMIN_USER; row = [int]$r.row } }
-      Log "deleted row $($r.row): $($del.success)"
-    }
-  } else {
-    Write-Host "  !! login admin ไม่สำเร็จ - ลบขยะเองไม่ได้" -ForegroundColor Yellow
-  }
 }
 
 Write-Host "=== [3] CREATE (แบบที่ 7, 19/24 = 79% = ดี) ===" -ForegroundColor Cyan
@@ -86,17 +78,17 @@ Log "verify: total=$($p2.totalScore) pct=$($p2.pct) level=$($p2.level) lastEdito
 $s2 = Post @{ action = 'getStatsPondok' }
 Log "totalEval=$($s2.data.totalEval) (expect $($baseline + 1) - ไม่เพิ่มแถว)"
 
-Write-Host "=== [5] SECURITY: non-admin delete ต้องถูกปฏิเสธ ===" -ForegroundColor Cyan
-$sec = Post @{ action = 'deletePondokEvaluation'; payload = @{ username = '__not_admin__'; row = $rowNo } }
+Write-Host "=== [5] SECURITY: ลบโดยไม่มี session ต้องถูกปฏิเสธ ===" -ForegroundColor Cyan
+$sec = Post @{ action = 'deletePondokEvaluation'; token = 'invalid'; payload = @{ id = [string]$c.id; row = $rowNo } }
 Log "success=$($sec.success) (expect False) | $($sec.message)"
 
 Write-Host "=== [6] DELETE by admin ===" -ForegroundColor Cyan
 $lg = Post @{ action = 'login'; payload = @{ username = $ADMIN_USER; password = $ADMIN_PASS } }
 Log "login admin success=$($lg.success) role=$($lg.userData.role)"
 if ($lg.success -and $lg.userData.role -eq 'ผู้ดูแลระบบ') {
-  $bad = Post @{ action = 'deletePondokEvaluation'; payload = @{ username = $ADMIN_USER; row = 999999 } }
+  $bad = Post @{ action = 'deletePondokEvaluation'; payload = @{ id = [string]$c.id; row = 999999 } }
   Log "delete wrong-row success=$($bad.success) (expect False) | $($bad.message)"
-  $del = Post @{ action = 'deletePondokEvaluation'; payload = @{ username = $ADMIN_USER; row = $rowNo } }
+  $del = Post @{ action = 'deletePondokEvaluation'; payload = @{ id = [string]$c.id; row = $rowNo } }
   Log "delete row ${rowNo}: success=$($del.success) | $($del.message)"
 } else {
   Write-Host "  !! ไม่มีสิทธิ์ admin - ข้าม (ข้อมูลทดสอบยังอยู่ใน DATA_PONDOK!)" -ForegroundColor Yellow
