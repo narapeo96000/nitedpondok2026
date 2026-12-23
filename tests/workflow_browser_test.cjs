@@ -76,6 +76,7 @@ async function checkContrast(locator, label) {
           institutions.push(item); result={success:true,message:'เพิ่มสถาบันเรียบร้อย',data:item};
         }
         else if(action==='generateInspectionReport') result={success:true,reply:'### สรุปจากข้อมูลทดสอบ\n- มีบันทึกการนิเทศ'};
+        else if(action==='logout') result={success:true};
         else throw new Error('Unexpected mocked action: '+action);
         return route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
       }

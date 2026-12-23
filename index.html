@@ -1091,13 +1091,25 @@
 
     const $ = id => document.getElementById(id);
 
-    async function api(action, payload) {
+    async function sendRequest(action, payload) {
       const r = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: action, payload: payload === undefined ? {} : payload })
+        body: JSON.stringify({ action: action, payload: payload === undefined ? {} : payload, token: session.sessionToken })
       });
       return await r.json();
+    }
+
+    // session หมดอายุ: ถามรหัสผ่านแล้วส่งคำขอเดิมซ้ำ ข้อมูลในแบบฟอร์มไม่หาย
+    let reauthPromise = null;
+    async function api(action, payload) {
+      const res = await sendRequest(action, payload);
+      if (res.code !== 'AUTH_REQUIRED' || !session.username || ['login', 'logout', 'addPondok'].includes(action)) return res;
+      if (!reauthPromise) {
+        reauthPromise = reauthenticatePondokCreator('ยืนยันตัวตนอีกครั้ง', 'หมดเวลาเข้าสู่ระบบ ข้อมูลที่กรอกยังอยู่ครบ')
+          .finally(() => { reauthPromise = null; });
+      }
+      return await reauthPromise ? sendRequest(action, payload) : res;
     }
 
     function showBusy(title, text) {
@@ -1141,6 +1153,7 @@
     async function doLogout() {
       if (!await confirmUnsavedChanges('ออกจากระบบ?')) return;
       clearPondokSelection();
+      if (session.sessionToken) api('logout').catch(() => {});
       session = { username: '', fname: '', tel: '', role: '' };
       try { localStorage.removeItem('pondok_session'); } catch (e) {}
       showLogin();
@@ -1393,10 +1406,10 @@
       $('selPondokSearch').focus();
     }
 
-    async function reauthenticatePondokCreator() {
+    async function reauthenticatePondokCreator(title, text) {
       const username = session.username;
       const result = await Swal.fire({
-        title:'ยืนยันตัวตนเพื่อเพิ่มสถาบัน', text:'เซสชันเดิมต้องยืนยันอีกครั้ง ข้อมูลที่กรอกจะยังอยู่',
+        title: title || 'ยืนยันตัวตนเพื่อเพิ่มสถาบัน', text: text || 'เซสชันเดิมต้องยืนยันอีกครั้ง ข้อมูลที่กรอกจะยังอยู่',
         input:'password', inputLabel:'รหัสผ่านของ ' + username, inputAttributes:{autocomplete:'current-password'},
         showCancelButton:true, confirmButtonText:'ยืนยัน', cancelButtonText:'กลับไปแบบฟอร์ม', showLoaderOnConfirm:true,
         allowOutsideClick:() => !Swal.isLoading(),
@@ -2038,7 +2051,7 @@
       if (!ask.isConfirmed || selectedPondok !== selection) return;
       showBusy('กำลังลบบันทึก', 'กำลังลบประวัติการนิเทศที่เลือก');
       try {
-        const res = await api('deletePondokEvaluation', { username: session.username, row: h.row });
+        const res = await api('deletePondokEvaluation', { username: session.username, id: h.id, row: h.row });
         closeBusy();
         Swal.fire({ icon: res.success ? 'success' : 'error', title: esc(res.message || ''), timer: res.success ? 2200 : undefined, showConfirmButton: !res.success });
         if (res.success) {
@@ -2753,7 +2766,7 @@
       $('chat-body').scrollTop = $('chat-body').scrollHeight;
       try {
         const res = await api('chat', msg);
-        $(waitId).innerHTML = mdLite(res.reply || 'ขออภัยค่ะ ไม่มีคำตอบ');
+        $(waitId).innerHTML = mdLite(res.reply || (res.code === 'AUTH_REQUIRED' ? 'กรุณาเข้าสู่ระบบก่อนใช้ผู้ช่วย AI' : 'ขออภัยค่ะ ไม่มีคำตอบ'));
       } catch (e) {
         $(waitId).innerHTML = 'เชื่อมต่อไม่สำเร็จ กรุณาลองใหม่';
       }
