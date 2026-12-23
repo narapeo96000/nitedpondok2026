@@ -4,15 +4,44 @@ const SHEET_ID = '1qk9eLhwKgPvh2fLwWNSthV4JKyDkJGqJojhLDus5460';
 // ใช้ชีต ADDR_PONDOK + DATA_PONDOK + USERS ภายใน Spreadsheet เดียวกับระบบตาดีกา
 // หมายเหตุโครงสร้างฐานข้อมูลร่วม: ADDR_TADEKA เริ่มข้อมูลจริงที่แถว 6
 // โครงสร้างชีต ADDR_PONDOK (เริ่มข้อมูลจริงที่แถว 3):
-//   A=รหัส, B=ชื่อปอเนาะ, C=ที่อยู่, D=อำเภอ, E=ตำบล, F=โทรศัพท์,
-//   G=จำนวนบุคลากร, H=จำนวนผู้เรียน, I=จำนวนผู้เรียนต่างชาติ, J=พิกัดแผนที่
+//   หาตำแหน่งคอลัมน์จากหัวตารางแถว 2 เสมอ (ดู pondokCols_) จึงแทรกหรือสลับคอลัมน์ในชีตได้
 // ============================================================
 const SHEET_DATA_PONDOK = 'DATA_PONDOK';
 const SHEET_LOGFILE_PONDOK = 'logfile_pondok';
 const SHEET_ADDR_PONDOK = 'ADDR_PONDOK';
 const SHEET_USERS = 'USERS';
 const TYPE_PONDOK = 'ปอเนาะ';
-const PONDOK_ADDR_COLS = 10;
+
+// หัวตารางแถว 2 ของ ADDR_PONDOK -> ชื่อฟิลด์ในโค้ด
+const PONDOK_HEADERS = {
+  id: /^รหัส/, name: /^ชื่อ/, address: /^ที่อยู่/, dist: /^อำเภอ/, subdist: /^ตำบล/, phone: /^โทร/,
+  staff: /บุคลากร/, students: /ผู้เรียน(?!ต่างชาติ)/, foreign: /ผู้เรียนต่างชาติ/, coords: /^พิกัด/
+};
+
+// คืนเลขคอลัมน์ (เริ่มที่ 1) ของทุกฟิลด์ ถ้าหัวตารางไม่ครบหรือซ้ำให้หยุด ดีกว่าอ่านหรือเขียนผิดช่อง
+function pondokCols_(sheet) {
+  const header = sheet.getRange(2, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).replace(/\s+/g, ''));
+  const cols = {};
+  Object.keys(PONDOK_HEADERS).forEach(key => {
+    const found = header.map((h, i) => PONDOK_HEADERS[key].test(h) ? i + 1 : 0).filter(Boolean);
+    if (found.length !== 1) throw new Error('หัวตาราง ADDR_PONDOK แถว 2 ไม่ถูกต้อง: ' + key);
+    cols[key] = found[0];
+  });
+  return cols;
+}
+
+// อ่านทะเบียนปอเนาะทุกแถวที่มีรหัส
+function readPondoks_(sheet) {
+  const last = sheet ? sheet.getLastRow() : 0;
+  if (last < 3) return [];
+  const cols = pondokCols_(sheet);
+  return sheet.getRange(3, 1, last - 2, sheet.getLastColumn()).getValues().map((r, i) => {
+    const item = { row: i + 3, type: TYPE_PONDOK };
+    Object.keys(cols).forEach(key => { item[key] = r[cols[key] - 1]; });
+    item.coords = String(item.coords || '');
+    return item;
+  }).filter(item => String(item.id).trim() !== '');
+}
 
 // โครงสร้างชีต DATA (15 คอลัมน์ รองรับการประเมิน 4 ด้าน + สรุป)
 const DATA_HEADERS = ['Timestamp', 'ID ศูนย์', 'ชื่อศูนย์', 'ประเภทการประเมิน', 'คะแนนแบบ1', 'คะแนนแบบ2', 'คะแนนแบบ3', 'คะแนนแบบ4', 'รวม/150', 'ร้อยละ', 'ระดับ', 'รายละเอียด', 'ผู้นิเทศ', 'ผู้แก้ไขล่าสุด', 'แก้ไขครั้งล่าสุด'];
@@ -253,8 +282,7 @@ function offlineChatReply(msg) {
 // ฟังก์ชันสำหรับคำนวณและสรุปสถิติปอเนาะจาก Sheet ให้เป็นข้อความ Text
 //
 // โครงสร้างชีต ADDR_PONDOK (เริ่มข้อมูลจริงที่แถว 3):
-//   A=รหัส, B=ชื่อปอเนาะ, C=ที่อยู่, D=อำเภอ, E=ตำบล, F=โทรศัพท์,
-//   G=จำนวนบุคลากร, H=จำนวนผู้เรียน, I=จำนวนผู้เรียนต่างชาติ, J=พิกัดแผนที่
+//   หาตำแหน่งคอลัมน์จากหัวตารางแถว 2 เสมอ (ดู pondokCols_) จึงแทรกหรือสลับคอลัมน์ในชีตได้
 // ---------------------------------------------------------
 function fetchStatisticsForAI() {
   const ss = SpreadsheetApp.openById(SHEET_ID);
@@ -264,27 +292,19 @@ function fetchStatisticsForAI() {
   const pondokStats = { count: 0, staff: 0, students: 0, foreign: 0 };
   const pondokLines = [];
 
-  if (sheetPondok) {
-    const lastRow = sheetPondok.getLastRow();
-    if (lastRow >= 3) {
-      const dataP = sheetPondok.getRange(3, 1, lastRow - 2, PONDOK_ADDR_COLS).getValues();
-      for (let i = 0; i < dataP.length; i++) {
-        if (String(dataP[i][0]).trim() != "") { // นับเฉพาะแถวที่มีรหัส
-          pondokStats.count++;
-          pondokStats.staff    += Number(dataP[i][6]) || 0;
-          pondokStats.students += Number(dataP[i][7]) || 0;
-          pondokStats.foreign  += Number(dataP[i][8]) || 0;
-          pondokLines.push(
-            "• " + (dataP[i][1] || '-') +
-            " | ที่ตั้ง: " + [dataP[i][4], dataP[i][3]].filter(Boolean).join(' ') +
-            " | โทร: " + (dataP[i][5] || '-') +
-            " | บุคลากร " + (dataP[i][6] || 0) + " คน | นร. " + (dataP[i][7] || 0) + " คน" +
-            (Number(dataP[i][8]) ? " | ต่างชาติ " + dataP[i][8] + " คน" : "")
-          );
-        }
-      }
-    }
-  }
+  readPondoks_(sheetPondok).forEach(d => {
+    pondokStats.count++;
+    pondokStats.staff    += Number(d.staff) || 0;
+    pondokStats.students += Number(d.students) || 0;
+    pondokStats.foreign  += Number(d.foreign) || 0;
+    pondokLines.push(
+      "• " + (d.name || '-') +
+      " | ที่ตั้ง: " + [d.subdist, d.dist].filter(Boolean).join(' ') +
+      " | โทร: " + (d.phone || '-') +
+      " | บุคลากร " + (d.staff || 0) + " คน | นร. " + (d.students || 0) + " คน" +
+      (Number(d.foreign) ? " | ต่างชาติ " + d.foreign + " คน" : "")
+    );
+  });
 
   // สร้างข้อความ Context ส่งให้ AI รับรู้
   let contextText = "" +
@@ -397,33 +417,8 @@ function callGeminiAPI(userMessage, contextData, settings) {
 
 // --- ดึงรายชื่อสถาบันศึกษาปอเนาะทั้งหมด (Autocomplete/Directory) ---
 function getPondokList() {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
-  let list = [];
-  const sheet = ss.getSheetByName(SHEET_ADDR_PONDOK);
-  if(sheet) {
-    const lastRow = sheet.getLastRow();
-    if(lastRow >= 3) {
-      const rows = sheet.getRange(3, 1, lastRow - 2, PONDOK_ADDR_COLS).getValues();
-      for(let i = 0; i < rows.length; i++) {
-        if(String(rows[i][0]).trim() !== '') {
-          list.push({
-            id: rows[i][0],
-            type: TYPE_PONDOK,
-            name: rows[i][1],
-            address: rows[i][2],
-            dist: rows[i][3],
-            subdist: rows[i][4],
-            phone: rows[i][5],
-            staff: rows[i][6],
-            students: rows[i][7],
-            foreign: rows[i][8],
-            coords: String(rows[i][9] || '')
-          });
-        }
-      }
-    }
-  }
-  return {success: true, data: list};
+  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(SHEET_ADDR_PONDOK);
+  return {success: true, data: readPondoks_(sheet).map(({ row, ...d }) => d)};
 }
 
 // --- สถิติระบบนิเทศปอเนาะ (จาก ADDR_PONDOK + DATA_PONDOK) ---
@@ -452,20 +447,12 @@ function getStatsPondok() {
   }
   latest.sort((a, b) => a.timestamp < b.timestamp ? 1 : -1);
 
-  const addr = ss.getSheetByName(SHEET_ADDR_PONDOK);
-  if(addr) {
-    const lastRow = addr.getLastRow();
-    if(lastRow >= 3) {
-      const vals = addr.getRange(3, 1, lastRow - 2, PONDOK_ADDR_COLS).getValues();
-      vals.forEach(r => {
-        if(String(r[0]).trim() === '') return;
-        totalPondok++;
-        staff += Number(r[6]) || 0;
-        students += Number(r[7]) || 0;
-        foreign += Number(r[8]) || 0;
-      });
-    }
-  }
+  readPondoks_(ss.getSheetByName(SHEET_ADDR_PONDOK)).forEach(d => {
+    totalPondok++;
+    staff += Number(d.staff) || 0;
+    students += Number(d.students) || 0;
+    foreign += Number(d.foreign) || 0;
+  });
 
   const users = ss.getSheetByName(SHEET_USERS);
   if(users) {
@@ -491,31 +478,10 @@ function getStatsPondok() {
 
 // --- ดึงข้อมูลรายละเอียดของปอเนาะที่เลือก (รองรับ payload เป็น string หรือ {id}) ---
 function getPondokData(id) {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
   id = String(typeof id === 'object' && id !== null ? (id.id || '') : id).trim();
-  const sheet = ss.getSheetByName(SHEET_ADDR_PONDOK);
-  if(sheet) {
-    const lastRow = sheet.getLastRow();
-    if(lastRow >= 3) {
-      const rows = sheet.getRange(3, 1, lastRow - 2, PONDOK_ADDR_COLS).getValues();
-      for(let i = 0; i < rows.length; i++) {
-        if(String(rows[i][0]).trim() === id) {
-          return {
-            success: true,
-            data: {
-              row: i + 3,
-              type: TYPE_PONDOK,
-              id: rows[i][0], name: rows[i][1], address: rows[i][2],
-              dist: rows[i][3], subdist: rows[i][4], phone: rows[i][5],
-              staff: rows[i][6], students: rows[i][7], foreign: rows[i][8],
-              coords: String(rows[i][9] || '')
-            }
-          };
-        }
-      }
-    }
-  }
-  return {success: false, message: "ไม่พบข้อมูลปอเนาะ"};
+  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(SHEET_ADDR_PONDOK);
+  const found = readPondoks_(sheet).find(d => String(d.id).trim() === id);
+  return found ? {success: true, data: found} : {success: false, message: "ไม่พบข้อมูลปอเนาะ"};
 }
 
 function validateNewPondok(input) {
@@ -554,8 +520,9 @@ function addPondok(payload) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) return {success:false, code:'BUSY', message:'มีผู้ใช้อื่นกำลังเพิ่มข้อมูล กรุณาลองบันทึกอีกครั้ง'};
   try {
+    const cols = pondokCols_(sheet);
     const last = sheet.getLastRow();
-    const existing = last >= 3 ? sheet.getRange(3,1,last-2,1).getValues() : [];
+    const existing = last >= 3 ? sheet.getRange(3,cols.id,last-2,1).getValues() : [];
     const d = checked.data;
     if (existing.some(row => pondokIdKey(row[0]) === pondokIdKey(d.id))) return {success:false, code:'DUPLICATE_ID', errors:{id:'รหัสนี้มีอยู่แล้ว กรุณากลับไปค้นหาด้วยรหัสนี้ หรือแก้ไขรหัสให้ถูกต้อง'}, message:'ไม่สามารถเพิ่มรหัสสถาบันซ้ำได้'};
     const row = Math.max(3,last+1);
@@ -563,15 +530,14 @@ function addPondok(payload) {
     // Preserve leading zeroes in institution IDs/phones, and keep user text
     // literal: it must never execute as a spreadsheet formula.
     const literal = value => typeof value === 'string' && /^[=+\-@']/.test(value) ? "'" + value : value;
-    sheet.getRange(row,1,1,6).setNumberFormat('@');
-    sheet.getRange(row,10).setNumberFormat('@');
-    sheet.getRange(row,1,1,PONDOK_ADDR_COLS).setValues([[d.id,d.name,d.address,d.dist,d.subdist,d.phone,d.staff,d.students,d.foreign,d.coords].map(literal)]);
+    ['id','name','address','dist','subdist','phone','coords'].forEach(key => sheet.getRange(row,cols[key]).setNumberFormat('@'));
+    Object.keys(cols).forEach(key => sheet.getRange(row,cols[key]).setValue(literal(d[key])));
     SpreadsheetApp.flush();
     return {success:true, message:'เพิ่มสถาบันปอเนาะเรียบร้อยแล้ว', data:Object.assign({row:row, type:TYPE_PONDOK},d)};
   } finally { lock.releaseLock(); }
 }
 
-// --- บันทึกพิกัดแผนที่ลงคอลัมน์ J ของ ADDR_PONDOK (ไม่แตะคอลัมน์อื่น) ---
+// --- บันทึกพิกัดแผนที่ลงคอลัมน์พิกัดของ ADDR_PONDOK (ไม่แตะคอลัมน์อื่น) ---
 function savePondokPin(payload) {
   const ss = SpreadsheetApp.openById(SHEET_ID);
   const p = (typeof payload === 'object' && payload !== null) ? payload : {};
@@ -581,34 +547,34 @@ function savePondokPin(payload) {
   if (!coords) return {success: false, message: 'ไม่พบพิกัดแผนที่'};
   const sheet = ss.getSheetByName(SHEET_ADDR_PONDOK);
   if (!sheet) return {success: false, message: 'ไม่พบชีต ADDR_PONDOK'};
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 3) return {success: false, message: 'ไม่มีข้อมูลปอเนาะ'};
-  const ids = sheet.getRange(3, 1, lastRow - 2, 1).getValues();
-  for (let i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]).trim() === id) {
-      sheet.getRange(3 + i, 10).setValue(coords);
-      return {success: true, message: 'บันทึกพิกัดแผนที่เรียบร้อย'};
-    }
+  const found = readPondoks_(sheet).find(d => String(d.id).trim() === id);
+  if (found) {
+    sheet.getRange(found.row, pondokCols_(sheet).coords).setValue(coords);
+    return {success: true, message: 'บันทึกพิกัดแผนที่เรียบร้อย'};
   }
   return {success: false, message: 'ไม่พบรหัสปอเนาะในข้อมูล'};
 }
 
 // --- บันทึก/แก้ไขผลนิเทศปอเนาะ + อัปเดตข้อมูลปอเนาะ ---
-// ⚠️ อัปเดต ADDR_PONDOK เฉพาะคอลัมน์ B-I (ต่างจาก saveEvaluation ของตาดีกาที่เขียน 22 คอลัมน์)
+// ⚠️ อัปเดต ADDR_PONDOK เฉพาะชื่อ ที่อยู่ โทรศัพท์ และจำนวนคน (ต่างจาก saveEvaluation ของตาดีกาที่เขียน 22 คอลัมน์)
 function savePondokEvaluation(payload, user) {
   payload = payload || {};
   const ss = SpreadsheetApp.openById(SHEET_ID);
   const t = payload.pondokData || {};
   const e = payload.evalData || {};
 
+  // หน้าเว็บที่โหลดข้อมูลไว้ตอนระบบอ่านคอลัมน์เลื่อน จะส่งค่าสถานะมาเป็นชื่อสถาบัน
+  if (/^(ไม่)?จดทะเบียน$/.test(String(t.name || '').trim())) return {success: false, message: 'ข้อมูลสถาบันในหน้านี้เป็นชุดเก่า กรุณารีเฟรชหน้าแล้วเลือกสถาบันใหม่ก่อนบันทึก'};
+
   const addrSheet = ss.getSheetByName(SHEET_ADDR_PONDOK);
   const addrRow = Number(t.row || 0);
   if (addrSheet && addrRow >= 3 && addrRow <= addrSheet.getLastRow()) {
-    const rowId = String(addrSheet.getRange(addrRow, 1).getValue()).trim();
+    const cols = pondokCols_(addrSheet);
+    const rowId = String(addrSheet.getRange(addrRow, cols.id).getValue()).trim();
     if (rowId && rowId === String(t.id || '').trim()) {
-      addrSheet.getRange(addrRow, 2, 1, 8).setValues([[
-        t.name, t.address, t.dist, t.subdist, t.phone, t.staff, t.students, t.foreign
-      ]]);
+      ['name', 'address', 'dist', 'subdist', 'phone', 'staff', 'students', 'foreign'].forEach(key => {
+        if (t[key] !== undefined) addrSheet.getRange(addrRow, cols[key]).setValue(t[key]);
+      });
     }
   }
 
